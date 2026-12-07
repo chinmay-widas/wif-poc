@@ -94,12 +94,26 @@ One app can carry both bindings if the same client is used from both platforms.
 
 | Name | Example |
 |---|---|
-| `CIDAAS_TENANT_URL` | `https://<tenant>` |
-| `CIDAAS_TOKEN_URL` | `https://<tenant>/token-srv/token` |
+| `CIDAAS_TENANT_URL` | `https://kube-nightlybuild-dev.cidaas.de` |
+| `CIDAAS_TOKEN_URL` | `https://kube-nightlybuild-dev.cidaas.de/token-srv/token` |
 | `POC_CLIENT_ID` | the app's `client_id` |
 
 GitHub: repository **Variables** (Settings → Secrets and variables → Actions → Variables).  
 GitLab: project/group **CI/CD Variables**.
+
+### Current GitHub PoC wiring
+
+Repo: https://github.com/chinmay-widas/wif-poc
+
+On `kube-nightlybuild-dev.cidaas.de`:
+
+- Trusted issuer registered: `https://token.actions.githubusercontent.com` (`kind: oidc`)
+- App `wif-poc-github` client_id: `6da49a65-8aad-4f33-891d-68eacad4cf71` (Actions vars already set)
+
+Blocked until WIF is deployed to kubenightly app-srv / token-srv:
+
+- `urn:ietf:params:oauth:grant-type:jwt-bearer` is not in the allowed grant types yet (`APP10015`)
+- `PUT /apps-srv/clients/:id/federated-bindings` returns 404
 
 ## Run
 
