@@ -1,0 +1,32 @@
+# Reusable GitLab CI template for the WIF PoC.
+#
+# In another project:
+#   include:
+#     - project: '<group>/wif-poc'
+#       file: '/templates/wif-poc.gitlab-ci.yml'
+#   wif-poc:
+#     extends: .wif_poc
+#
+# Required CI/CD variables: CIDAAS_TENANT_URL, CIDAAS_TOKEN_URL, POC_CLIENT_ID
+# The including project must contain main.go from this repo (or set before_script to clone it).
+
+.wif_poc:
+  image: golang:1.22
+  stage: federate
+  id_tokens:
+    CIDAAS_OIDC_TOKEN:
+      aud: $CIDAAS_TENANT_URL
+  script:
+    - |
+      set -euo pipefail
+      export ASSERTION="${CIDAAS_OIDC_TOKEN}"
+      export CLIENT_ID="${POC_CLIENT_ID}"
+      export TOKEN_URL="${CIDAAS_TOKEN_URL}"
+      export BASE_URL="${CIDAAS_TENANT_URL}"
+      if [ "${CI_COMMIT_REF_NAME}" = "master" ] || [ "${CI_COMMIT_REF_NAME}" = "main" ]; then
+        export EXPECT=allow
+      else
+        export EXPECT=deny
+      fi
+      echo "EXPECT=${EXPECT} ref=${CI_COMMIT_REF_NAME}"
+      go run .

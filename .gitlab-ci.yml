@@ -1,0 +1,50 @@
+# Workload Identity Federation PoC — GitLab CI
+#
+# Binding on the cidaas app should pin:
+#   project_path exact <group>/<project> + ref exact master
+#   (use main instead of master if that is your default branch)
+#
+# master pipeline → EXPECT=allow → green when token is issued
+# other branch    → EXPECT=deny  → green when exchange is unauthorized_client
+#
+# CI/CD variables (Settings → CI/CD → Variables, or group/project vars):
+#   CIDAAS_TENANT_URL   e.g. https://<tenant>
+#   CIDAAS_TOKEN_URL    e.g. https://<tenant>/token-srv/token
+#   POC_CLIENT_ID       cidaas app client_id
+#
+# Optional include as a template from another project:
+#   include:
+#     - project: '<group>/wif-poc'
+#       file: '/.gitlab-ci.yml'
+
+stages:
+  - federate
+
+variables:
+  GOPATH: $CI_PROJECT_DIR/.go
+
+.wif_poc:
+  image: golang:1.22
+  stage: federate
+  id_tokens:
+    CIDAAS_OIDC_TOKEN:
+      aud: $CIDAAS_TENANT_URL
+  script:
+    - |
+      set -euo pipefail
+      export ASSERTION="${CIDAAS_OIDC_TOKEN}"
+      export CLIENT_ID="${POC_CLIENT_ID}"
+      export TOKEN_URL="${CIDAAS_TOKEN_URL}"
+      export BASE_URL="${CIDAAS_TENANT_URL}"
+      if [ "${CI_COMMIT_REF_NAME}" = "master" ] || [ "${CI_COMMIT_REF_NAME}" = "main" ]; then
+        export EXPECT=allow
+      else
+        export EXPECT=deny
+      fi
+      echo "EXPECT=${EXPECT} ref=${CI_COMMIT_REF_NAME}"
+      go run .
+
+wif-poc:
+  extends: .wif_poc
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"
