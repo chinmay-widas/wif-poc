@@ -23,6 +23,10 @@ stages:
 
 variables:
   GOPATH: $CI_PROJECT_DIR/.go
+  # Defaults for the GitLab.com PoC; override via project CI/CD variables if needed.
+  CIDAAS_TENANT_URL: "https://kube-nightlybuild-dev.cidaas.de"
+  CIDAAS_TOKEN_URL: "https://kube-nightlybuild-dev.cidaas.de/token-srv/token"
+  POC_CLIENT_ID: "e5449882-319c-4485-967e-d7ac3b725800"
 
 .wif_poc:
   image: golang:1.22
