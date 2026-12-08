@@ -39,9 +39,12 @@ func main() {
 		os.Exit(2)
 	}
 
-	status, body, err := exchange(tokenURL, clientID, assertion, scope)
+	status, body, xref, err := exchange(tokenURL, clientID, assertion, scope)
 	if err != nil {
 		fatalf("token exchange request failed: %v", err)
+	}
+	if xref != "" {
+		fmt.Printf("x-ref-number: %s\n", xref)
 	}
 
 	accessToken, oauthErr, errDesc := parseTokenResponse(body)
@@ -50,6 +53,7 @@ func main() {
 		HTTPStatus:  status,
 		OAuthError:  oauthErr,
 		Description: errDesc,
+		XRefNumber:  xref,
 	}
 
 	switch expect {
@@ -58,7 +62,7 @@ func main() {
 			result.Actual = "deny"
 			result.OK = false
 			writeSummary(result)
-			fatalf("expected allow, got HTTP %d error=%q desc=%q body=%s", status, oauthErr, errDesc, truncate(body, 500))
+			fatalf("expected allow, got HTTP %d error=%q desc=%q x-ref-number=%q body=%s", status, oauthErr, errDesc, xref, truncate(body, 500))
 		}
 		claims, err := decodeJWTPayload(accessToken)
 		if err != nil {
@@ -128,7 +132,7 @@ func main() {
 			result.Actual = "deny"
 			result.OK = false
 			writeSummary(result)
-			fatalf("expected unauthorized_client, got HTTP %d error=%q desc=%q body=%s", status, oauthErr, errDesc, truncate(body, 500))
+			fatalf("expected unauthorized_client, got HTTP %d error=%q desc=%q x-ref-number=%q body=%s", status, oauthErr, errDesc, xref, truncate(body, 500))
 		}
 		result.Actual = "deny"
 		result.OK = true
@@ -144,6 +148,7 @@ type resultRow struct {
 	HTTPStatus  int
 	OAuthError  string
 	Description string
+	XRefNumber  string
 	ClientID    string
 	Sub         string
 	ExternalIss string
@@ -152,7 +157,7 @@ type resultRow struct {
 	ListStatus  int
 }
 
-func exchange(tokenURL, clientID, assertion, scope string) (int, []byte, error) {
+func exchange(tokenURL, clientID, assertion, scope string) (int, []byte, string, error) {
 	form := url.Values{}
 	form.Set("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer")
 	form.Set("client_id", clientID)
@@ -163,17 +168,21 @@ func exchange(tokenURL, clientID, assertion, scope string) (int, []byte, error) 
 
 	req, err := http.NewRequest(http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, "", err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, "", err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
-	return resp.StatusCode, body, err
+	xref := resp.Header.Get("x-ref-number")
+	if xref == "" {
+		xref = resp.Header.Get("x_ref_number")
+	}
+	return resp.StatusCode, body, xref, err
 }
 
 func parseTokenResponse(body []byte) (accessToken, oauthErr, errDesc string) {
@@ -264,6 +273,7 @@ func writeSummary(r resultRow) {
 	_, _ = fmt.Fprintf(f, "| http | %d |\n", r.HTTPStatus)
 	_, _ = fmt.Fprintf(f, "| error | %s |\n", r.OAuthError)
 	_, _ = fmt.Fprintf(f, "| description | %s |\n", r.Description)
+	_, _ = fmt.Fprintf(f, "| x-ref-number | %s |\n", r.XRefNumber)
 	_, _ = fmt.Fprintf(f, "| sub | %s |\n", r.Sub)
 	_, _ = fmt.Fprintf(f, "| client_id | %s |\n", r.ClientID)
 	_, _ = fmt.Fprintf(f, "| external_iss | %s |\n", r.ExternalIss)
