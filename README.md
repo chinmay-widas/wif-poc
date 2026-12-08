@@ -44,57 +44,54 @@ POST /apps-srv/trusted-issuers
 
 No uploaded keys needed: both platforms are reachable for OIDC discovery.
 
-### 2. App
+### 2. App + bindings (App V3)
 
-Create a NON_INTERACTIVE app that lists the jwt-bearer grant and the scopes the list-apps call
-needs. Prefer `token_endpoint_auth_method: none` so the PoC never holds a secret.
+Use `POST /app-srv/apps` (not `/apps-srv/clients`). NON_INTERACTIVE apps still need
+`client_credentials` beside jwt-bearer. Bindings go in the same body
+([#3890](https://gitlab.widas.de/cidaas-v2/auth/issues/-/work_items/3890)).
 
-### 3. Federated bindings
-
-Per [wiki decision 36 / #3890](https://gitlab.widas.de/cidaas-v2/auth/issues/-/work_items/3890),
-bindings are written on the app (create / `PUT` / `PATCH`). The old
-`/federated-bindings` routes are gone.
-
-GitHub (pin repo + default branch) — `PATCH /apps-srv/clients/:client_id`:
-
-```json
-{
-  "federatedBindings": [
-    {
-      "name": "github-master",
-      "issuer": "https://token.actions.githubusercontent.com",
-      "claims": [
-        { "claim": "repository", "match": "exact", "values": ["<org>/<repo>"] },
-        { "claim": "ref", "match": "exact", "values": ["refs/heads/master"] }
-      ],
-      "claimPassthrough": ["repository", "ref", "run_id"]
-    }
-  ]
-}
+```bash
+curl -sS -X POST "$DOMAIN/app-srv/apps" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "client_name": "wif-poc-github",
+    "client_display_name": "WIF PoC GitHub",
+    "client_type": "NON_INTERACTIVE",
+    "owner": "client",
+    "grant_types": [
+      "client_credentials",
+      "urn:ietf:params:oauth:grant-type:jwt-bearer"
+    ],
+    "response_types": [],
+    "scopes": {
+      "allowed_scopes": ["openid", "cidaas:apps_read"],
+      "default_scopes": ["openid"]
+    },
+    "client_auth_config": {
+      "token_endpoint_auth_method": "none"
+    },
+    "owner_ship_details": {
+      "company_name": "cidaas",
+      "company_address": "poc",
+      "company_website": "https://example.com"
+    },
+    "federatedBindings": [
+      {
+        "name": "github-master",
+        "issuer": "https://token.actions.githubusercontent.com",
+        "claims": [
+          { "claim": "repository", "match": "exact", "values": ["chinmay-widas/wif-poc"] },
+          { "claim": "ref", "match": "exact", "values": ["refs/heads/master"] }
+        ],
+        "claimPassthrough": ["repository", "ref", "run_id"]
+      }
+    ]
+  }'
 ```
 
-Prefer `repository_id` over `repository` if you have it: a renamed repo can hand its name to
-someone else. Clear bindings only with `PATCH` and `"federatedBindings": null`.
-
-GitLab (pin project + default branch):
-
-```json
-{
-  "federatedBindings": [
-    {
-      "name": "gitlab-master",
-      "issuer": "https://gitlab.widas.de",
-      "claims": [
-        { "claim": "project_path", "match": "exact", "values": ["<group>/<project>"] },
-        { "claim": "ref", "match": "exact", "values": ["master"] }
-      ],
-      "claimPassthrough": ["project_path", "ref", "pipeline_id"]
-    }
-  ]
-}
-```
-
-One app can carry both bindings if the same client is used from both platforms.
+Prefer `repository_id` over `repository` when you have it. Clear bindings with
+`PATCH /app-srv/apps/:client_id` and `"federatedBindings": null`.
 
 ## CI variables
 
@@ -114,13 +111,7 @@ Repo: https://github.com/chinmay-widas/wif-poc
 On `kube-nightlybuild-dev.cidaas.de`:
 
 - Trusted issuer registered: `https://token.actions.githubusercontent.com` (`kind: oidc`)
-- App `wif-poc-github` client_id: `6da49a65-8aad-4f33-891d-68eacad4cf71` (Actions vars already set)
-
-Blocked until WIF (#3890 writable bindings + jwt-bearer grant) is on kubenightly:
-
-- `urn:ietf:params:oauth:grant-type:jwt-bearer` is not in the allowed grant types yet (`APP10015`)
-- `PATCH` with `federatedBindings` returns 200 but the field is still dropped (not writable yet)
-- `/federated-bindings` routes correctly 404 (removed by design)
+- App V3 client_id: `e5449882-319c-4485-967e-d7ac3b725800` (jwt-bearer + `github-master` binding; Actions vars set)
 
 ## Run
 

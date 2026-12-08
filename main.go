@@ -94,18 +94,20 @@ func main() {
 		}
 
 		if baseURL != "" {
-			code, listBody, err := listClients(baseURL, accessToken)
+			// Bonus: prove the federated token can call an API. Use App V3 read of this
+			// client — bare GET /apps-srv/clients needs appValues or returns APP10024.
+			code, getBody, err := getApp(baseURL, accessToken, clientID)
 			if err != nil {
 				result.OK = false
 				writeSummary(result)
-				fatalf("list clients: %v", err)
+				fatalf("get app: %v", err)
 			}
 			result.ListStatus = code
-			fmt.Printf("list apps: HTTP %d\n", code)
+			fmt.Printf("get app: HTTP %d\n", code)
 			if code != http.StatusOK {
 				result.OK = false
 				writeSummary(result)
-				fatalf("list apps failed: HTTP %d body=%s", code, truncate(listBody, 500))
+				fatalf("get app failed: HTTP %d body=%s", code, truncate(getBody, 500))
 			}
 		}
 
@@ -185,8 +187,8 @@ func parseTokenResponse(body []byte) (accessToken, oauthErr, errDesc string) {
 	return accessToken, oauthErr, errDesc
 }
 
-func listClients(baseURL, accessToken string) (int, []byte, error) {
-	req, err := http.NewRequest(http.MethodGet, baseURL+"/apps-srv/clients", nil)
+func getApp(baseURL, accessToken, clientID string) (int, []byte, error) {
+	req, err := http.NewRequest(http.MethodGet, baseURL+"/app-srv/apps/"+url.PathEscape(clientID), nil)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -268,7 +270,7 @@ func writeSummary(r resultRow) {
 	_, _ = fmt.Fprintf(f, "| external_sub | %s |\n", r.ExternalSub)
 	_, _ = fmt.Fprintf(f, "| scopes | %s |\n", r.Scopes)
 	if r.ListStatus != 0 {
-		_, _ = fmt.Fprintf(f, "| list apps HTTP | %d |\n", r.ListStatus)
+		_, _ = fmt.Fprintf(f, "| get app HTTP | %d |\n", r.ListStatus)
 	}
 }
 
