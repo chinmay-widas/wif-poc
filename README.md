@@ -32,7 +32,17 @@ POST /apps-srv/trusted-issuers
 }
 ```
 
-**GitLab** (replace with your instance URL)
+**GitLab.com** (preferred for public JWKS — self-hosted GitLab can fail SSRF / egress)
+
+```http
+POST /apps-srv/trusted-issuers
+{
+  "kind": "oidc",
+  "issuer": "https://gitlab.com"
+}
+```
+
+**Self-hosted GitLab** (only if token-srv can reach its JWKS; `gitlab.widas.de` currently fails SSRF)
 
 ```http
 POST /apps-srv/trusted-issuers
@@ -42,7 +52,7 @@ POST /apps-srv/trusted-issuers
 }
 ```
 
-No uploaded keys needed: both platforms are reachable for OIDC discovery.
+No uploaded keys needed when the issuer's OIDC discovery / JWKS URL is reachable from token-srv.
 
 ### 2. App + bindings (App V3)
 
@@ -104,14 +114,21 @@ Prefer `repository_id` over `repository` when you have it. Clear bindings with
 GitHub: repository **Variables** (Settings → Secrets and variables → Actions → Variables).  
 GitLab: project/group **CI/CD Variables**.
 
-### Current GitHub PoC wiring
+### Current PoC wiring
 
-Repo: https://github.com/chinmay-widas/wif-poc
+| Origin | Repo |
+|---|---|
+| GitHub | https://github.com/chinmay-widas/wif-poc |
+| GitLab.com | https://gitlab.com/v-group3284150/wfi-poc |
+| GitLab (widas) | https://gitlab.widas.de/chinmay.vernekar/wif-poc *(JWKS SSRF — use GitLab.com)* |
 
 On `kube-nightlybuild-dev.cidaas.de`:
 
-- Trusted issuer registered: `https://token.actions.githubusercontent.com` (`kind: oidc`)
-- App V3 client_id: `e5449882-319c-4485-967e-d7ac3b725800` (jwt-bearer + `github-master` binding; Actions vars set)
+- Trusted issuers: `https://token.actions.githubusercontent.com`, `https://gitlab.com` (`kind: oidc`)
+- App V3 client_id: `e5449882-319c-4485-967e-d7ac3b725800`
+- Bindings: `github-master` (`repository` → `chinmay-widas/wif-poc`), `gitlab-com-main` (`project_path` → `v-group3284150/wfi-poc`, `ref` → `main`)
+
+CI/CD variables on each origin: `CIDAAS_TENANT_URL`, `CIDAAS_TOKEN_URL`, `POC_CLIENT_ID`.
 
 ## Run
 

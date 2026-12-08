@@ -1,11 +1,12 @@
 # Workload Identity Federation PoC — GitLab CI
 #
 # Binding on the cidaas app should pin:
-#   project_path exact <group>/<project> + ref exact master
-#   (use main instead of master if that is your default branch)
+#   project_path exact <group>/<project> + ref exact main|master
+# GitLab.com PoC: project_path v-group3284150/wfi-poc, issuer https://gitlab.com
+# (prefer gitlab.com over self-hosted — self-hosted JWKS can hit token-srv SSRF)
 #
-# master pipeline → EXPECT=allow → green when token is issued
-# other branch    → EXPECT=deny  → green when exchange is unauthorized_client
+# main/master pipeline → EXPECT=allow → green when token is issued
+# other branch         → EXPECT=deny  → green when exchange is unauthorized_client
 #
 # CI/CD variables (Settings → CI/CD → Variables, or group/project vars):
 #   CIDAAS_TENANT_URL   e.g. https://<tenant>
