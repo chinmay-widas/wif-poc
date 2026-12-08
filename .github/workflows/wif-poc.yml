@@ -20,10 +20,6 @@ permissions:
 jobs:
   exchange:
     runs-on: ubuntu-latest
-    outputs:
-      # PoC only: GitHub strips ::add-mask:: values from job outputs, so the short-lived
-      # token is passed unmasked to the consume job. Do not do this in production.
-      access_token: ${{ steps.exchange.outputs.access_token }}
     steps:
       - name: Exchange GitHub OIDC token for cidaas access token
         id: exchange
@@ -64,8 +60,9 @@ jobs:
               cat /tmp/body.json >&2
               exit 1
             fi
+            echo "::add-mask::${ACCESS_TOKEN}"
             echo "PASS: allow — cidaas access token issued"
-            echo "access_token=${ACCESS_TOKEN}" >> "${GITHUB_OUTPUT}"
+            printf '%s' "${ACCESS_TOKEN}" > cidaas.token
           else
             if [ "${HTTP_STATUS}" = "200" ] && [ -n "${ACCESS_TOKEN}" ]; then
               echo "FAIL: expected deny, but token exchange succeeded" >&2
@@ -79,6 +76,14 @@ jobs:
             echo "PASS: deny — ${OAUTH_ERR} (${ERR_DESC})"
           fi
 
+      - name: Hand off cidaas token to consume job (PoC artifact)
+        if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cidaas-token
+          path: cidaas.token
+          retention-days: 1
+
   consume:
     needs: exchange
     if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'
@@ -90,9 +95,17 @@ jobs:
         with:
           go-version: "1.22"
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: cidaas-token
+
       - name: Consume cidaas access token with main.go
         env:
-          CIDAAS_TOKEN: ${{ needs.exchange.outputs.access_token }}
           CLIENT_ID: ${{ vars.POC_CLIENT_ID }}
           BASE_URL: ${{ vars.CIDAAS_TENANT_URL }}
-        run: go run .
+        run: |
+          set -euo pipefail
+          CIDAAS_TOKEN=$(cat cidaas.token)
+          echo "::add-mask::${CIDAAS_TOKEN}"
+          export CIDAAS_TOKEN
+          go run .
