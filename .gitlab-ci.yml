@@ -1,25 +1,19 @@
 # Workload Identity Federation PoC — GitLab CI
 #
+# Two-job flow:
+#   1. exchange — exchanges GitLab id_token at cidaas /token-srv/token via RFC 7523
+#                 jwt-bearer grant, asserts allow (main/master) or deny, and passes
+#                 CIDAAS_TOKEN to the next job via a short-lived dotenv artifact.
+#   2. consume  — runs main.go with CIDAAS_TOKEN to verify claims and call
+#                 GET /app-srv/apps/:client_id (main/master only).
+#
 # Binding on the cidaas app should pin:
 #   project_path exact <group>/<project> + ref exact main|master
 # GitLab.com PoC: project_path v-group3284150/wfi-poc, issuer https://gitlab.com
-# (prefer gitlab.com over self-hosted — self-hosted JWKS can hit token-srv SSRF)
-#
-# main/master pipeline → EXPECT=allow → green when token is issued
-# other branch         → EXPECT=deny  → green when exchange is unauthorized_client
-#
-# CI/CD variables (Settings → CI/CD → Variables, or group/project vars):
-#   CIDAAS_TENANT_URL   e.g. https://<tenant>
-#   CIDAAS_TOKEN_URL    e.g. https://<tenant>/token-srv/token
-#   POC_CLIENT_ID       cidaas app client_id
-#
-# Optional include as a template from another project:
-#   include:
-#     - project: '<group>/wif-poc'
-#       file: '/.gitlab-ci.yml'
 
 stages:
-  - federate
+  - exchange
+  - consume
 
 variables:
   GOPATH: $CI_PROJECT_DIR/.go
@@ -28,9 +22,9 @@ variables:
   CIDAAS_TOKEN_URL: "https://kube-nightlybuild-dev.cidaas.de/token-srv/token"
   POC_CLIENT_ID: "e5449882-319c-4485-967e-d7ac3b725800"
 
-.wif_poc:
-  image: golang:1.22
-  stage: federate
+exchange:
+  image: alpine:3.20
+  stage: exchange
   # GitLab sets id_token exp from the job timeout (or 5m if unset). cidaas
   # rejects assertions with exp-iat > 10m, so keep this short.
   timeout: 5 minutes
@@ -38,21 +32,67 @@ variables:
     CIDAAS_OIDC_TOKEN:
       aud: $CIDAAS_TENANT_URL
   script:
+    - apk add --no-cache curl jq
     - |
       set -euo pipefail
-      export ASSERTION="${CIDAAS_OIDC_TOKEN}"
-      export CLIENT_ID="${POC_CLIENT_ID}"
-      export TOKEN_URL="${CIDAAS_TOKEN_URL}"
-      export BASE_URL="${CIDAAS_TENANT_URL}"
       if [ "${CI_COMMIT_REF_NAME}" = "master" ] || [ "${CI_COMMIT_REF_NAME}" = "main" ]; then
-        export EXPECT=allow
+        EXPECT=allow
       else
-        export EXPECT=deny
+        EXPECT=deny
       fi
       echo "EXPECT=${EXPECT} ref=${CI_COMMIT_REF_NAME}"
-      go run .
 
-wif-poc:
-  extends: .wif_poc
+      HTTP_STATUS=$(curl -sS -D /tmp/headers.txt -o /tmp/body.json -w "%{http_code}" \
+        -X POST "${CIDAAS_TOKEN_URL}" \
+        -H "Content-Type: application/x-www-form-urlencoded" \
+        --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer" \
+        --data-urlencode "client_id=${POC_CLIENT_ID}" \
+        --data-urlencode "assertion=${CIDAAS_OIDC_TOKEN}")
+
+      XREF=$(grep -i '^x-ref-number:' /tmp/headers.txt | awk '{print $2}' | tr -d '\r' || true)
+      [ -n "${XREF}" ] && echo "x-ref-number: ${XREF}"
+
+      ACCESS_TOKEN=$(jq -r '.access_token // empty' /tmp/body.json)
+      OAUTH_ERR=$(jq -r '.error // empty' /tmp/body.json)
+      ERR_DESC=$(jq -r '.error_description // empty' /tmp/body.json)
+
+      touch token.env
+      if [ "${EXPECT}" = "allow" ]; then
+        if [ "${HTTP_STATUS}" != "200" ] || [ -z "${ACCESS_TOKEN}" ]; then
+          echo "FAIL: expected allow, got HTTP ${HTTP_STATUS} error=${OAUTH_ERR} desc=${ERR_DESC} x-ref-number=${XREF}" >&2
+          cat /tmp/body.json >&2
+          exit 1
+        fi
+        echo "PASS: allow — cidaas access token issued"
+        echo "CIDAAS_TOKEN=${ACCESS_TOKEN}" > token.env
+      else
+        if [ "${HTTP_STATUS}" = "200" ] && [ -n "${ACCESS_TOKEN}" ]; then
+          echo "FAIL: expected deny, but token exchange succeeded" >&2
+          exit 1
+        fi
+        if [ "${OAUTH_ERR}" != "unauthorized_client" ]; then
+          echo "FAIL: expected unauthorized_client, got HTTP ${HTTP_STATUS} error=${OAUTH_ERR} desc=${ERR_DESC} x-ref-number=${XREF}" >&2
+          cat /tmp/body.json >&2
+          exit 1
+        fi
+        echo "PASS: deny — ${OAUTH_ERR} (${ERR_DESC})"
+      fi
+  artifacts:
+    reports:
+      dotenv: token.env
+    expire_in: 5 mins
   rules:
     - if: $CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"
+
+consume:
+  image: golang:1.22
+  stage: consume
+  needs:
+    - job: exchange
+      artifacts: true
+  script:
+    - export CLIENT_ID="${POC_CLIENT_ID}"
+    - export BASE_URL="${CIDAAS_TENANT_URL}"
+    - go run .
+  rules:
+    - if: ($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && ($CI_COMMIT_REF_NAME == "master" || $CI_COMMIT_REF_NAME == "main")

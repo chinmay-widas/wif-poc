@@ -1,10 +1,13 @@
 # Workload Identity Federation PoC — GitHub Actions
 #
+# Two-job flow:
+#   1. exchange — fetches GitHub OIDC token, exchanges it at cidaas /token-srv/token
+#                 via RFC 7523 jwt-bearer grant, and asserts allow (master/main) or deny.
+#   2. consume  — runs main.go with the issued cidaas access token to verify claims
+#                 and call GET /app-srv/apps/:client_id (master/main only).
+#
 # Binding on the cidaas app should pin:
 #   repository (or repository_id) + ref exact refs/heads/master
-#
-# master push  → EXPECT=allow → green when token is issued
-# other branch → EXPECT=deny  → green when exchange is unauthorized_client
 name: wif-poc
 
 on:
@@ -15,7 +18,70 @@ permissions:
   contents: read
 
 jobs:
-  federate:
+  exchange:
+    runs-on: ubuntu-latest
+    outputs:
+      # PoC only: GitHub strips ::add-mask:: values from job outputs, so the short-lived
+      # token is passed unmasked to the consume job. Do not do this in production.
+      access_token: ${{ steps.exchange.outputs.access_token }}
+    steps:
+      - name: Exchange GitHub OIDC token for cidaas access token
+        id: exchange
+        env:
+          TENANT_URL: ${{ vars.CIDAAS_TENANT_URL }}
+          CLIENT_ID: ${{ vars.POC_CLIENT_ID }}
+          TOKEN_URL: ${{ vars.CIDAAS_TOKEN_URL }}
+          EXPECT: ${{ (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') && 'allow' || 'deny' }}
+        run: |
+          set -euo pipefail
+          echo "EXPECT=${EXPECT} ref=${GITHUB_REF}"
+
+          # 1. Fetch platform OIDC JWT from GitHub
+          ASSERTION=$(curl -fsS \
+            -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${TENANT_URL}" \
+            | jq -r .value)
+          echo "::add-mask::${ASSERTION}"
+
+          # 2. Exchange at cidaas token endpoint (RFC 7523 jwt-bearer)
+          HTTP_STATUS=$(curl -sS -D /tmp/headers.txt -o /tmp/body.json -w "%{http_code}" \
+            -X POST "${TOKEN_URL}" \
+            -H "Content-Type: application/x-www-form-urlencoded" \
+            --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer" \
+            --data-urlencode "client_id=${CLIENT_ID}" \
+            --data-urlencode "assertion=${ASSERTION}")
+
+          XREF=$(grep -i '^x-ref-number:' /tmp/headers.txt | awk '{print $2}' | tr -d '\r' || true)
+          [ -n "${XREF}" ] && echo "x-ref-number: ${XREF}"
+
+          ACCESS_TOKEN=$(jq -r '.access_token // empty' /tmp/body.json)
+          OAUTH_ERR=$(jq -r '.error // empty' /tmp/body.json)
+          ERR_DESC=$(jq -r '.error_description // empty' /tmp/body.json)
+
+          if [ "${EXPECT}" = "allow" ]; then
+            if [ "${HTTP_STATUS}" != "200" ] || [ -z "${ACCESS_TOKEN}" ]; then
+              echo "FAIL: expected allow, got HTTP ${HTTP_STATUS} error=${OAUTH_ERR} desc=${ERR_DESC} x-ref-number=${XREF}" >&2
+              cat /tmp/body.json >&2
+              exit 1
+            fi
+            echo "PASS: allow — cidaas access token issued"
+            echo "access_token=${ACCESS_TOKEN}" >> "${GITHUB_OUTPUT}"
+          else
+            if [ "${HTTP_STATUS}" = "200" ] && [ -n "${ACCESS_TOKEN}" ]; then
+              echo "FAIL: expected deny, but token exchange succeeded" >&2
+              exit 1
+            fi
+            if [ "${OAUTH_ERR}" != "unauthorized_client" ]; then
+              echo "FAIL: expected unauthorized_client, got HTTP ${HTTP_STATUS} error=${OAUTH_ERR} desc=${ERR_DESC} x-ref-number=${XREF}" >&2
+              cat /tmp/body.json >&2
+              exit 1
+            fi
+            echo "PASS: deny — ${OAUTH_ERR} (${ERR_DESC})"
+          fi
+
+  consume:
+    needs: exchange
+    if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,20 +90,9 @@ jobs:
         with:
           go-version: "1.22"
 
-      - name: Fetch GitHub OIDC token and assert jwt-bearer exchange
+      - name: Consume cidaas access token with main.go
         env:
-          TENANT_URL: ${{ vars.CIDAAS_TENANT_URL }}
+          CIDAAS_TOKEN: ${{ needs.exchange.outputs.access_token }}
           CLIENT_ID: ${{ vars.POC_CLIENT_ID }}
-          TOKEN_URL: ${{ vars.CIDAAS_TOKEN_URL }}
           BASE_URL: ${{ vars.CIDAAS_TENANT_URL }}
-          EXPECT: ${{ github.ref == 'refs/heads/master' && 'allow' || 'deny' }}
-        run: |
-          set -euo pipefail
-          ASSERTION=$(curl -fsS \
-            -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${TENANT_URL}" \
-            | jq -r .value)
-          export ASSERTION
-          echo "::add-mask::${ASSERTION}"
-          echo "EXPECT=${EXPECT} ref=${GITHUB_REF}"
-          go run .
+        run: go run .
