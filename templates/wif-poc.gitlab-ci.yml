@@ -13,6 +13,8 @@
 .wif_poc:
   image: golang:1.22
   stage: federate
+  # GitLab sets id_token exp from the job timeout; cidaas caps exp-iat at 10m.
+  timeout: 5 minutes
   id_tokens:
     CIDAAS_OIDC_TOKEN:
       aud: $CIDAAS_TENANT_URL
